@@ -157,7 +157,7 @@ result = detect("book.txt", layers=["all"])
 result["layers"]["sabche"]
 # [{"start": 176, "end": 189, "confidence": 0.9974, "review_needed": False}, ...]
 result["layers"]["title"]
-# [{"start": 0, "end": 52, "confidence": 1.0, "block": "head", "model": "Yontenn/mmbert-title-only", "review_needed": False}]
+# [{"start": 0, "end": 52, "confidence": 1.0, "block": "head", "model": "BDRC/Bo-Title-Detection", "review_needed": False}]
 ```
 
 It runs all three stages in one process (a temporary folder, cleaned up, unless you
