@@ -54,7 +54,7 @@ class PerBook(unittest.TestCase):
         self._load, self._run, self._dual = infer.load_layer_model, infer.run_layer, infer.run_layer_dual
         self.seen = []
         self.tok = FakeTok("mmBERT")
-        infer.load_layer_model = lambda name, device: (self.tok, object())
+        infer.load_layer_model = lambda name, device, repo=None: (self.tok, object())
 
         def fake_run(text, tok, model, cfg, device, stride=None, content_max=None, enc=None):
             self.seen.append(enc if enc is not None else tok(text))
