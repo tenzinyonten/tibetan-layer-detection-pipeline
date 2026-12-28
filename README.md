@@ -158,7 +158,7 @@ result = detect("book.txt", layers=["all"])
 result["layers"]["sabche"]
 # [{"start": 176, "end": 189, "confidence": 0.9974, "review_needed": False}, ...]
 result["layers"]["title"]
-# [{"start": 0, "end": 52, "confidence": 1.0, "block": "head", "model": "Yontenn/mmbert-title-only", "review_needed": False}]
+# [{"start": 0, "end": 52, "confidence": 1.0, "block": "head", "model": "BDRC/Bo-Title-Detection", "review_needed": False}]
 ```
 
 It runs all three stages in one process (a temporary folder, cleaned up, unless you
@@ -167,6 +167,25 @@ has no checkpointing, so for a large batch that may need resuming use the comman
 
 Every span has a `confidence` (the mean softmax probability of its decoded labels)
 and `review_needed`.
+
+## Text without line breaks
+
+The first BDRC models were trained on books with their line breaks. Text that has gone through Botok's
+`normalize_corpus` and `merge_lines` has none, and those models then find almost nothing (tsawa 0.001 F1,
+sabche 0.000, chapter 0.247, quotation 0.549). The tsawa, sabche, chapter and quotation repos on BDRC now hold
+models fine-tuned on that text (the earlier models are in each repo's history). Span F1 at IoU 0.5 on the BDRC
+benchmark books, one training run each, as the original text / Botok text:
+
+| Layer | earlier model | fine-tuned model (now in the BDRC repo) |
+|---|---|---|
+| tsawa | 0.818 / 0.001 | 0.885 / 0.736 |
+| sabche | 0.971 / 0.000 | 0.962 / 0.819 |
+| chapter | 0.756 / 0.247 | 0.741 / 0.715 |
+| quotation | 0.792 / 0.549 | 0.820 / 0.786 |
+
+`--text-form` (or `text_form=` in `detect()`) still picks a layer's `flat_repo` for flat text (`flat`, or `auto`
+on a book with no line breaks); since both point to the same BDRC repos, every form runs the fine-tuned models.
+Yigchung, title and author have no flat model.
 
 ## Title and author
 

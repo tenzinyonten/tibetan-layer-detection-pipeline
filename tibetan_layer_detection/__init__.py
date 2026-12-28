@@ -37,7 +37,7 @@ def detect(path, layers="all", *, out_dir=None, device=None, review_threshold: f
           write_json: bool = False, write_html: bool = False, write_opf: bool = False,
           on_stage=None, title_model: str | None = None, author_model: str | None = None,
           title_author_opf: bool = False, author_span: str = "last",
-          title_author_review_threshold: float | None = None):
+          title_author_review_threshold: float | None = None, text_form: str = "line"):
     """Run the full three-stage pipeline in-process and return the result(s).
 
     path: a single text file, or a folder (a mix of .txt files and/or raw
@@ -60,9 +60,12 @@ def detect(path, layers="all", *, out_dir=None, device=None, review_threshold: f
         author model finds several. First suits whole books, where the gold author
         is on the title page.
     title_model / author_model: Hugging Face repo (or local folder) per field;
-        default is Yontenn/mmbert-title-only and Yontenn/mmbert-author-only
+        default is BDRC/Bo-Title-Detection and BDRC/Bo-Author-Detection
         (private; each needs HF_TOKEN or a stored login; one forward pass per
         model). The joint Yontenn/mmbert-title-author-run2 also works.
+    text_form: "line" (default, the BDRC models), "flat" (the models fine-tuned on text with no
+        line breaks, for the layers that have one) or "auto" (per book: flat models when the book
+        has no line breaks). See layer_config.pick_repo.
     title_author_opf: with write_opf, also write title and author as the
         OpenPecha layers BookTitle.yml and Author.yml (off by default); needs
         write_opf. title_author_review_threshold: a confidence below this
@@ -111,7 +114,7 @@ def detect(path, layers="all", *, out_dir=None, device=None, review_threshold: f
         _notify("infer", book_ids)
         infer_argv = _args.infer_args(pre_dir, pred_dir, layers=layer_names, device=device,
                                       author_span=author_span, title_model=title_model,
-                                      author_model=author_model)
+                                      author_model=author_model, text_form=text_form)
         _infer.main(infer_argv)
 
         _notify("postprocess", book_ids)

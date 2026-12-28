@@ -44,7 +44,8 @@ from .decode import (
     overlap_regions, softmax, span_confidences, spans_from_bio, spans_from_bioe,
     viterbi, viterbi_bioe,
 )
-from .layer_config import AUTHOR_MODEL, LAYERS, TITLE_MODEL, LayerConfig, TitleAuthorOptions
+from .layer_config import (AUTHOR_MODEL, LAYERS, TEXT_FORMS, TITLE_MODEL, LayerConfig, TitleAuthorOptions,
+                           pick_repo)
 from .windows import pack_window_for_inference, sliding_windows, special_token_ids
 
 CONTENT_MAX = 8190  # max_length 8192 - CLS - SEP, shared by every layer here
@@ -233,21 +234,25 @@ def run_layer_dual(text: str, tok, model, cfg: LayerConfig, device: str,
 # model loading
 # ---------------------------------------------------------------------------
 
-_MODEL_CACHE: dict[str, tuple] = {}
+_MODEL_CACHE: dict[tuple, tuple] = {}  # (layer name, repo) -> (tokenizer, model)
 
 
-def load_layer_model(name: str, device: str):
-    """Returns (tokenizer, model) or raises. Cached across books in one run."""
-    if name in _MODEL_CACHE:
-        return _MODEL_CACHE[name]
+def load_layer_model(name: str, device: str, repo: str | None = None):
+    """Returns (tokenizer, model) or raises. Cached across books in one run.
+
+    repo: the model to load for this layer; None keeps the layer's own cfg.repo. A run with
+    --text-form auto can load two models for one layer (line-broken and flat books)."""
     cfg = LAYERS[name]
-    if cfg.repo is None:
+    repo = repo or cfg.repo
+    if (name, repo) in _MODEL_CACHE:
+        return _MODEL_CACHE[(name, repo)]
+    if repo is None:
         raise RuntimeError(f"no model configured for layer '{name}' ({cfg.source})")
     from transformers import AutoModelForTokenClassification, AutoTokenizer
 
     token = os.environ.get("HF_TOKEN")
     try:
-        tok = AutoTokenizer.from_pretrained(cfg.repo, token=token)
+        tok = AutoTokenizer.from_pretrained(repo, token=token)
     except Exception as e:
         # BDRC/Bo-Quotation-Detection and BDRC/Bo-Yigchung-Detection ship a
         # tokenizer_config.json in a newer format (extra_special_tokens as a
@@ -255,22 +260,22 @@ def load_layer_model(name: str, device: str):
         # READMEs state the tokenizer is an unchanged copy of
         # jhu-clsp/mmBERT-base, so falling back to that base copy is not a
         # behavior change, only a workaround.
-        print(f"  [warn] {cfg.repo}: own tokenizer failed to load ({e}); "
+        print(f"  [warn] {repo}: own tokenizer failed to load ({e}); "
               f"falling back to jhu-clsp/mmBERT-base", file=sys.stderr)
         tok = AutoTokenizer.from_pretrained("jhu-clsp/mmBERT-base", token=token)
     if not tok.is_fast:
-        raise RuntimeError(f"{cfg.repo}: tokenizer is not a fast tokenizer (need offset mapping)")
+        raise RuntimeError(f"{repo}: tokenizer is not a fast tokenizer (need offset mapping)")
     tok.model_max_length = int(1e12)
-    model = AutoModelForTokenClassification.from_pretrained(cfg.repo, token=token)
+    model = AutoModelForTokenClassification.from_pretrained(repo, token=token)
     n_expected = 3 if cfg.scheme == "bio" else 4
     if model.config.num_labels != n_expected:
         raise RuntimeError(
-            f"{cfg.repo}: expected {n_expected} labels for scheme '{cfg.scheme}', "
+            f"{repo}: expected {n_expected} labels for scheme '{cfg.scheme}', "
             f"got {model.config.num_labels}")
     model.to(device)
     if cfg.caveat:
         print(f"  [note] {name}: {cfg.caveat}", file=sys.stderr)
-    _MODEL_CACHE[name] = (tok, model)
+    _MODEL_CACHE[(name, repo)] = (tok, model)
     return tok, model
 
 
@@ -286,7 +291,7 @@ def already_done(book_id: str, out_dir: Path) -> bool:
 
 def infer_one(book: dict, layer_names: list[str], device: str,
              stride: int | None = None, dual_window: bool = False,
-             ta: TitleAuthorOptions | None = None) -> dict:
+             ta: TitleAuthorOptions | None = None, text_form: str = "line") -> dict:
     """book is one Stage 1 payload (book_id + text, at least). Returns the
     predictions payload: raw (unrounded) confidence per span, plus n_windows,
     elapsed_s and short_spans_removed per layer and any per-layer errors.
@@ -295,7 +300,9 @@ def infer_one(book: dict, layer_names: list[str], device: str,
     dual_window: see run_layer_dual -- doubles inference time per layer when
         True; each span gets an extra "dual_window_agreement" field.
     ta: how the title/author layers run (see layer_config.TitleAuthorOptions);
-        stride and dual_window do not apply to them."""
+        stride and dual_window do not apply to them.
+    text_form: "line" (default: every layer runs its BDRC model), "flat" or "auto" -- which model
+        each layer runs on this book; see layer_config.pick_repo."""
     text, book_id = book["text"], book["book_id"]
     layers: dict[str, list[dict]] = {}
     n_windows: dict[str, int] = {}
@@ -308,7 +315,7 @@ def infer_one(book: dict, layer_names: list[str], device: str,
             continue  # title/author: handled together below, one forward pass for both fields
         t0 = time.time()
         try:
-            tok, model = load_layer_model(name, device)
+            tok, model = load_layer_model(name, device, pick_repo(LAYERS[name], text, text_form))
         except Exception as e:  # missing model / load failure: skip and warn
             errors[name] = f"model load failed: {e}"
             print(f"  [warn] {book_id}: layer '{name}' skipped: {e}", file=sys.stderr)
@@ -384,6 +391,12 @@ def parse_args(argv=None) -> argparse.Namespace:
                     help="do not auto-run the quotation model when tsawa is selected. "
                          "Default: tsawa also runs Bo-Quotation-Detection so Stage 3 can "
                          "drop quoted tsawa (no gold layers needed).")
+    ap.add_argument("--text-form", choices=list(TEXT_FORMS), default="line",
+                    help="which models to run. line (default): the BDRC models, as before. flat: the models "
+                         "fine-tuned on text with no line breaks (Botok normalize_corpus + merge_lines), for "
+                         "the layers that have one. auto: decide per book -- flat models when the book has "
+                         "no line breaks, BDRC sabche/chapter otherwise (flat tsawa and quotation scored "
+                         "higher on line-broken text too, so they are used for both).")
     ap.add_argument("--dual-window", action="store_true",
                     help="also run each layer at half window/stride size and keep only "
                          "spans both runs agree on at high confidence; spans only one run "
@@ -436,10 +449,11 @@ def _init_worker(threads: int | None) -> None:
 
 def _infer_file(job: tuple) -> tuple:
     """One book in a worker process: returns (book_id, elapsed_s, counts, errors)."""
-    fp, out_dir, layer_names, device, stride, dual_window, ta = job
+    fp, out_dir, layer_names, device, stride, dual_window, ta, text_form = job
     book = json.loads(Path(fp).read_text(encoding="utf-8"))
     t0 = time.time()
-    result = infer_one(book, layer_names, device, stride=stride, dual_window=dual_window, ta=ta)
+    result = infer_one(book, layer_names, device, stride=stride, dual_window=dual_window, ta=ta,
+                       text_form=text_form)
     elapsed = time.time() - t0
     _write_prediction(Path(out_dir) / f"{book['book_id']}.json", result)
     counts = {n: len(result["layers"].get(n, [])) for n in layer_names}
@@ -499,7 +513,7 @@ def main(argv=None) -> int:
 
             t0 = time.time()
             result = infer_one(book, layer_names, args.device, stride=args.stride,
-                              dual_window=args.dual_window, ta=ta_options)
+                              dual_window=args.dual_window, ta=ta_options, text_form=args.text_form)
             elapsed = time.time() - t0
             _write_prediction(args.out / f"{book_id}.json", result)
 
@@ -527,7 +541,8 @@ def main(argv=None) -> int:
                 print(f"  [note] {workers} workers share one GPU: each loads its own copy of the models "
                       f"onto it", file=sys.stderr)
             print(f"running {len(pending)} book(s) in {workers} worker process(es), {threads} thread(s) each")
-            jobs = [(fp, args.out, layer_names, args.device, args.stride, args.dual_window, ta_options)
+            jobs = [(fp, args.out, layer_names, args.device, args.stride, args.dual_window, ta_options,
+                     args.text_form)
                     for fp in pending]
             for k, (job, res, err) in enumerate(run_in_pool(_infer_file, jobs, workers, threads), 1):
                 if err is not None:

@@ -37,6 +37,12 @@ class LayerConfig:
     # (title, author) -- see title_author.py
     stitch_first_window: bool = False  # see infer.run_layer_stitched(); only Yigchung as of 2026-09-28
     caveat: str = ""  # printed once when the layer is loaded, for a known-weak model
+    # Text that arrives without line breaks (for example after Botok's normalize_corpus + merge_lines)
+    # collapses the BDRC models. flat_repo is a model fine-tuned on such text; pick_repo() chooses
+    # it for --text-form flat, and for --text-form auto when the text has no line breaks.
+    flat_repo: str | None = None
+    flat_for_all: bool = False  # True: use flat_repo for line-broken text too, because it scored at least as
+    # well there (tsawa, quotation). False: line-broken text keeps the BDRC model (sabche, chapter).
     # Post-Viterbi cleanup switches, read by decode.apply_linguistic_rules (see its docstring).
     # Defaults keep the original behavior for every layer; Sabche overrides them, because
     # on the Sabche test set (29 books) extend_to_tsheg alone cost 12 true positives (F1 0.9619
@@ -63,8 +69,8 @@ class LayerConfig:
 # All private; weights are in each repo's best/ folder. The two single-entity models know one field
 # each (3 labels O, B, I); the joint model knows both (5 labels). Test, 2,384 works, share correct at IoU >= 0.5:
 # joint (penalty 12) title 0.833 / author 0.711; title-only + author-only (penalty 6) 0.842 / 0.734.
-TITLE_MODEL = "Yontenn/mmbert-title-only"
-AUTHOR_MODEL = "Yontenn/mmbert-author-only"
+TITLE_MODEL = "BDRC/Bo-Title-Detection"  # was Yontenn/mmbert-title-only (same weights)
+AUTHOR_MODEL = "BDRC/Bo-Author-Detection"  # was Yontenn/mmbert-author-only (same weights)
 JOINT_MODEL = "Yontenn/mmbert-title-author-run2"
 TA_FIELDS = ("title", "author")
 TA_LAYER_NAMES = TA_FIELDS
@@ -101,30 +107,69 @@ class TitleAuthorOptions:
             raise ValueError(f"author_span must be first or last, not {self.author_span!r}")
 
 
+# Models fine-tuned on Botok-flattened text (no line breaks), 2026-12-03, now the weights of the BDRC repos
+# (tsawa, quotation 2026-12-15; sabche, chapter 2026-12-28), so line-broken text gets them too. One training run each, so
+# the scores are single-seed. Span F1 at IoU 0.5 on the BDRC benchmark books, as the original text / Botok text:
+#   tsawa    BDRC 0.818 / 0.001  ->  flat (mix) 0.885 / 0.736   (19..22 books; Botok = normalize_corpus + merge_lines)
+#            all-flat model bo-tsawa-flat-botok scores 0.890 / 0.822 but kept fewer spans on Jewel (4 vs 9)
+#   sabche   BDRC 0.971 / 0.000  ->  flat 0.962 / 0.819
+#   chapter  BDRC 0.756 / 0.247  ->  flat 0.741 / 0.715
+#   quotation BDRC 0.792 / 0.549 ->  flat 0.820 / 0.786
+FLAT_TSAWA = "BDRC/Bo-Tsawa-Detection"  # was Yontenn/bo-tsawa-flat-mix (same weights)
+FLAT_SABCHE = "BDRC/Bo-Sabche-Detection"  # was Yontenn/bo-sabche-flat-pilot (same weights)
+FLAT_CHAPTER = "BDRC/Bo-Chapter-Detection"  # was Yontenn/bo-chapter-flat-botok (same weights)
+FLAT_QUOTATION = "BDRC/Bo-Quotation-Detection"  # was Yontenn/bo-quotation-flat-botok (same weights)
+
+# --text-form: "line" always uses repo (the default, unchanged behaviour); "flat" always uses flat_repo
+# where a layer has one; "auto" decides per book with text_is_flat().
+TEXT_FORMS = ("line", "auto", "flat")
+FLAT_MAX_NEWLINES_PER_CHAR = 1 / 2000  # a text with fewer line breaks than this counts as flat
+
+
+def text_is_flat(text: str) -> bool:
+    """True if the text has (almost) no line breaks: the form the flat models were trained for.
+    Botok's merge_lines leaves none; a book with line breaks has about one per 40-60 characters."""
+    return text.count("\n") <= len(text) * FLAT_MAX_NEWLINES_PER_CHAR
+
+
+def pick_repo(cfg: "LayerConfig", text: str, text_form: str = "line") -> str | None:
+    """The model repo to run for this layer on this text."""
+    if text_form not in TEXT_FORMS:
+        raise ValueError(f"text_form must be one of {TEXT_FORMS}, not {text_form!r}")
+    if cfg.flat_repo is None or text_form == "line":
+        return cfg.repo
+    if text_form == "flat" or cfg.flat_for_all or text_is_flat(text):
+        return cfg.flat_repo
+    return cfg.repo
+
+
 LAYERS: dict[str, LayerConfig] = {
     "tsawa": LayerConfig(
         repo="BDRC/Bo-Tsawa-Detection", scheme="bio",
         break_penalty=4.0, stride=5120, color="#f5e34d",  # yellow
         source="BDRC/Bo-Tsawa-Detection training/test_metrics.json (decoding.break_penalty)",
+        flat_repo=FLAT_TSAWA, flat_for_all=True,
     ),
     "sabche": LayerConfig(
         repo="BDRC/Bo-Sabche-detection", scheme="bio",  # NB: repo has lowercase 'detection'
         break_penalty=4.0, stride=5120, color="#4d9df5",  # blue
         source="BDRC/Bo-Sabche-detection training/test_metrics.json (decoding.break_penalty)",
         extend_to_tsheg=False, merge_small_gaps=False, repair_fragments=True, shad_rule=True,
-        min_confidence=0.85,
+        min_confidence=0.85, flat_repo=FLAT_SABCHE,
     ),
     "chapter": LayerConfig(
         repo="BDRC/Bo-Chapter-Detection", scheme="bio",
         break_penalty=4.0, stride=5120, color="#4df57a",  # green
         source="BDRC/Bo-Chapter-Detection training/test_metrics.json (decoding.break_penalty); "
                "dataset revision c8c758ed matches the stratified Chapter split built in this repo",
+        flat_repo=FLAT_CHAPTER,
     ),
     "quotation": LayerConfig(
         repo="BDRC/Bo-Quotation-Detection", scheme="bioe",
         break_penalty=0.0, stride=3613, color="#f5a23d",  # orange
         source="BDRC/Bo-Quotation-Detection training/config.yaml / training/test_metrics.json "
                "(decode_chosen_on_validation.break_penalty; max_length 8192 / stride 3613)",
+        flat_repo=FLAT_QUOTATION, flat_for_all=True,
     ),
     "yigchung": LayerConfig(
         repo="BDRC/Bo-Yigchung-Detection", scheme="bio",

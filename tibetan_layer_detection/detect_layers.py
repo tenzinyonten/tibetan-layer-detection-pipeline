@@ -64,6 +64,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     ap.add_argument("--stride", type=int, default=None,
                     help="override every selected layer's window stride; default keeps "
                          "each layer's own configured stride")
+    ap.add_argument("--text-form", choices=["line", "auto", "flat"], default="line",
+                    help="which models to run: line (default) the BDRC models; flat the models fine-tuned "
+                         "on text with no line breaks (Botok normalize_corpus + merge_lines); auto decides "
+                         "per book (flat models when the book has no line breaks)")
     ap.add_argument("--dual-window", action="store_true",
                     help="also run each layer at half window/stride size and flag spans "
                          "the two sizes disagree on; roughly doubles inference time")
@@ -92,7 +96,7 @@ def main(argv=None) -> int:
         pre_dir, pred_dir, layers=args.layers, all_layers=args.all, device=args.device, stride=args.stride,
         dual_window=args.dual_window, author_span=args.author_span,
         title_model=args.title_model, author_model=args.author_model,
-        workers=args.workers, threads_per_worker=args.threads_per_worker)
+        workers=args.workers, threads_per_worker=args.threads_per_worker, text_form=args.text_form)
     infer.main(infer_argv)
 
     print(f"\n{'='*60}\nSTAGE 3: postprocess\n{'='*60}")
